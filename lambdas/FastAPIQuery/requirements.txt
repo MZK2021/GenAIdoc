@@ -1,0 +1,6 @@
+fastapi
+mangum
+boto3
+langchain
+langchain-aws
+opensearch-py

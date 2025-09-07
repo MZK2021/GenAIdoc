@@ -1,0 +1,89 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Full RAG pipeline with parallel ingestion
+
+Globals:
+  Function:
+    Runtime: python3.11
+    Timeout: 120
+    MemorySize: 2048
+
+Resources:
+  RagDocsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: my-rag-bucket
+
+  RagIngestQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: rag-ingest-queue
+
+  ChunkQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: chunk-queue
+
+  RagIngestWorker:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: RagIngestWorker.lambda_handler
+      CodeUri: lambdas/RagIngestWorker/
+      Policies:
+        - AmazonS3FullAccess
+        - Statement:
+            Effect: Allow
+            Action:
+              - sqs:SendMessage
+            Resource: !GetAtt ChunkQueue.Arn
+
+  ChunkEmbedWorker:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: ChunkEmbedWorker.lambda_handler
+      CodeUri: lambdas/ChunkEmbedWorker/
+      Policies:
+        - AmazonBedrockFullAccess
+        - Statement:
+            Effect: Allow
+            Action:
+              - es:ESHttp*
+            Resource: "*"
+      Events:
+        ChunkQueueEvent:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt ChunkQueue.Arn
+            BatchSize: 5
+
+  FastAPIQuery:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: FastAPIQuery.app.handler
+      CodeUri: lambdas/FastAPIQuery/
+      Events:
+        Api:
+          Type: Api
+          Properties:
+            Path: /ask
+            Method: post
+      Policies:
+        - AmazonBedrockFullAccess
+        - Statement:
+            Effect: Allow
+            Action:
+              - es:ESHttp*
+            Resource: "*"
+
+  IngestStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Name: rag-ingest-sm
+      Definition:
+        Comment: "Parallel PDF ingestion"
+        StartAt: "ProcessFilesMap"
+        States:
+          ProcessFilesMap:
+            Type: Map
+            ItemsPath: "$.pdfs"
+            MaxConcurrency: 10
